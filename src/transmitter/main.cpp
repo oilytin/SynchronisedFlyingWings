@@ -71,6 +71,7 @@ void randomColour(byte v);
 void setup() {
   Serial1.begin(2400);
   Serial.begin(9600);
+  pinMode(LED_BUILTIN, OUTPUT);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   button.setEventHandler(handleEvent);
 
@@ -99,7 +100,7 @@ void recveData() {
   static uint8_t checksumPrev = 0;
   if (Serial.available() >= CHANNELS_IN && dataReceived == false) {
     // read the oldest byte in the serial buffer:
-    for (int i = 0; i <= CHANNELS_IN; i++) {
+    for (int i = 0; i < CHANNELS_IN; i++) {
       // read each byte
       receivedData[i] = Serial.read();
     }
@@ -127,10 +128,10 @@ void processData() {
         outputData[0] = oddEven[oddEvenSelect];
         break;
       case 3:
-        outputData[0] = 10;  //odd
+        outputData[0] = 11;  //odd
         break;
       case 4:
-        outputData[0] = 11;  //even
+        outputData[0] = 10;  //even
         break;
       default:
         outputData[0] = 0;
@@ -154,13 +155,20 @@ void processData() {
         outputData[c] = receivedData[c];
       }
     }
-    outputData[5] = random8();
-    uint8_t checksum = 0;
-    for (byte o = 0; o < CHANNELS_OUT - 2; o++) {
+    uint8_t payloadXor = 0;
+    for (byte o = 0; o < CHANNELS_OUT - 3; o++) {
       if (outputData[o] == startMarker) outputData[o]--;
       if (outputData[o] == endMarker) outputData[o]++;
-      checksum ^= outputData[o];
+      payloadXor ^= outputData[o];
     }
+    uint8_t salt;
+    do {
+      salt = random8();
+      if (salt == startMarker) salt--;
+      if (salt == endMarker) salt++;
+    } while ((payloadXor ^ salt) == 0);
+    outputData[5] = salt;
+    uint8_t checksum = payloadXor ^ salt;
     outputData[6] = checksum / 2;
     outputData[7] = outputData[6] + (checksum % 2);
   }

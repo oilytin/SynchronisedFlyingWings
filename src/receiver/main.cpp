@@ -1,71 +1,32 @@
 #include <Arduino.h>
 #include <FastLED.h>
-#include <SoftwareSerial.h>
 #include <AceButton.h>
 #include <EEPROM.h>
 using namespace ace_button;
 
 /*
-  PWM hardware mod
-
-  0 for standard
-  D2	HC12 SET
-  D3	LED DATA LEFT WING
-  D4	LED CLOCK LEFT WING
-  D5	LED DATA RIGHT WING
-  D6	LED CLOCK RIGHT WING
-  D7	SOFTSERIAL RX > HC12 TX
-  D8	SOFTSERIAL TX > HC12 RX
-  D9	BUTTON
-
-  1 for PWM functions on pin2 (HC12 set moves to pin12)
-  D2	PWM input
-  D3	LED DATA LEFT WING
-  D4	LED CLOCK LEFT WING
-  D5	LED DATA RIGHT WING
-  D6	LED CLOCK RIGHT WING
-  D7	SOFTSERIAL RX > HC12 TX
-  D8	SOFTSERIAL TX > HC12 RX
-  D9	BUTTON
-  D12 HC12 SET
-
-  2 for HC12 on hardware serial (enables panic mode, requires hardware Mod 1)
-  D2	PWM input
-  D3	LED DATA LEFT WING
-  D4	LED CLOCK LEFT WING
-  D5	LED DATA RIGHT WING
-  D6	LED CLOCK RIGHT WING
-  RX0 HC12 TX
-  TX1 HC12 RX
-  D9	BUTTON
-  D12 HC12 SET
+  Hardware pinout (HC-12 on hardware Serial, RC PWM input on D2, panic mode)
+  D2   PWM input
+  D3   LED DATA LEFT WING
+  D4   LED CLOCK LEFT WING
+  D5   LED DATA RIGHT WING
+  D6   LED CLOCK RIGHT WING
+  RX0  HC12 TX
+  TX1  HC12 RX
+  D9   BUTTON
+  D12  HC12 SET
 */
-#define hwMod 2
 
-#if hwMod > 0
-// pwm input definitions
-#define INPUT_PIN_0  2        // pwm input pin
-#define INPUT_PIN_0_STEPS 7   // num positions to devide the signal into 
-// e.g 2 for 2 position switch
-// 3 for 3 position switch
-// 'n' for slider
-// ranhe is 0 - (INPUT_PIN_0_STEPS -1)
+// PWM input definitions
+#define INPUT_PIN_0     2       // PWM input pin
 
-volatile int pwm_value = 0;
-volatile int prev_time = 0;
+volatile uint16_t pwm_value = 0;
 uint8_t pwmByte = 0;
-bool pwmRangeLatch = 0;
-bool stickMove = 0;
+bool pwmRangeLatch = false;
+bool stickMove = false;
 
 // Serial defines
-
 #define HC12_MODE_PIN   12
-#else
-#define HC12_MODE_PIN   2
-#endif
-
-#define HC12_RX_PIN     7
-#define HC12_TX_PIN     8
 
 // Button defines
 #define BUTTON          9
@@ -119,11 +80,6 @@ storage = {
   }
 };
 
-//serial
-#if hwMod <2
-SoftwareSerial HC12(HC12_RX_PIN, HC12_TX_PIN);//rx,tx
-#endif
-
 // variables to hold the received serial data
 const byte numBytes = 10; // 5 data bytes
 byte hc12rec[numBytes];
@@ -134,7 +90,9 @@ boolean allReceived = false;
 byte hc12recPrev[numBytes];
 
 // timers for various stuff
-long lastMillis = 0;
+unsigned long lastMenuMillis = 0;
+unsigned long lastBlinkMillis = 0;
+unsigned long lastStrobeStartMillis = 0;
 boolean buttonLatch = 0;
 boolean blinkLatch = 0;
 boolean strobeLatch = 0;
@@ -177,46 +135,37 @@ void recvBytesWithStartEndMarkers();
 void checkReceivedBytes();
 void menuDisplay();
 void handleEvent(AceButton* button, uint8_t eventType, uint8_t buttonState);
-#if hwMod > 0
-void rising();
-void falling();
+void pwmIsr();
+uint16_t readPwmValue();
 uint8_t pwmSelect(uint8_t pwmIn);
 void pwmRange();
 void calLut();
-#endif
 
 void setup() {
   delay(3000); // sanity delay
 
-#if hwMod > 0
   pinMode(INPUT_PIN_0, INPUT_PULLUP);
-  attachInterrupt(0, rising, RISING);
-# endif
+  attachInterrupt(digitalPinToInterrupt(INPUT_PIN_0), pwmIsr, CHANGE);
 
   //load config from EEPROM
   loadConfig();
+  calLut();
 
   //serial
-
   pinMode(HC12_MODE_PIN, OUTPUT);                  // Output High for Transparent / Low for Command
   digitalWrite(HC12_MODE_PIN, HIGH);               // Enter Transparent mode
   delay(80);
-#if hwMod >1
   Serial.begin(2400);
-#else
-  Serial.begin(9600);
-  HC12.begin(2400);
-#endif
   //fastled
   /*
     PIXEL REFERENCE
 
-     0        83
-     /        \
-    / /41  42\ \
-    / /        \ \
-    20/ /          \ \63
-    / 21       62\
+        0        83
+        /        \
+       / /41  42\ \
+      / /        \ \
+   20/ /          \ \63
+      / 21       62\
 
   */
   FastLED.addLeds<SK9822, 3, 4, BGR>(leds, 0, NUM_LEDS / 2); // left leds
@@ -237,12 +186,15 @@ void loop() {
   button.check();
   recvBytesWithStartEndMarkers();
   EVERY_N_MILLIS(1000 / FPS) {
-#if hwMod > 0
     // map pwm value to 8 bit value
-    pwmByte = map(pwm_value, storage.pwmLowVal, storage.pwmHighVal, 3, 252);
-    uint8_t select = 0;
-    select = pwmSelect(pwmByte);
-#endif
+    uint16_t pwmNow = readPwmValue();
+    if (storage.pwmLowVal != storage.pwmHighVal) {
+      long mapped = map((long)pwmNow, (long)storage.pwmLowVal, (long)storage.pwmHighVal, 3, 252);
+      pwmByte = (uint8_t)constrain(mapped, 3, 252);
+    } else {
+      pwmByte = 127;
+    }
+    uint8_t select = pwmSelect(pwmByte);
     gHue++; // slowly cycle the "base color" through the rainbow
     if (buttonLatch == 1) {
       menuDisplay();
@@ -250,10 +202,8 @@ void loop() {
     else {
       switch (storage.settings[1]) {
         case 1:
-#if hwMod >1
-          if (select < 1)navLight();    //panic mode :)
+          if (select < 1) navLight();    //panic mode :)
           else {
-#endif
             switch (hc12rec[1]) {
               case 0:           //solid colour
                 fillSolid(hc12rec[2], hc12rec[3], hc12rec[4]);
@@ -290,9 +240,7 @@ void loop() {
                 fillSolid(255, 255, 255);
                 break;
             }
-#if hwMod>1
           }
-#endif
           break;
         case 2:
           EVERY_N_SECONDS(2)rainbowColour(33, 255);
@@ -314,9 +262,7 @@ void loop() {
         case 7:
           bpm_2(120, 4);
           break;
-#if hwMod > 0
         case 8: // rc control option - MC
-
           switch (select)
           {
             case 0:
@@ -352,12 +298,6 @@ void loop() {
               break;
           }
           break;
-#else
-        case 8:
-          Fire2012L(); // run simulation frame
-          Fire2012R();
-          break;
-#endif
       }
     }
     FastLED.show(); // display this frame
@@ -383,7 +323,7 @@ void saveConfig() {
 void strobe(uint8_t strobeMs, uint8_t HUE, uint8_t SAT) {
 
   if (strobeLatch == 0) {
-    lastMillis = millis();
+    lastStrobeStartMillis = millis();
     strobeLatch = 1;
   }
   uint32_t ms = millis();
@@ -392,7 +332,7 @@ void strobe(uint8_t strobeMs, uint8_t HUE, uint8_t SAT) {
     isOn = !isOn;
     lastStrobeMs = ms;
   }
-  if (strobeLatch == 1 && millis() - lastMillis >  strobeTime) {
+  if (strobeLatch == 1 && millis() - lastStrobeStartMillis > strobeTime) {
     strobeLatch = 0;
     if (hc12rec[1] == hc12recPrev[1]) {
       byte fault[] = {0, 0, 200, 0, 0};
@@ -406,11 +346,11 @@ void blinko(byte valueR, byte valueG, byte valueB)
 {
   if (blinkLatch == 0) {
     blinkLatch = 1;
-    lastMillis = millis();
+    lastBlinkMillis = millis();
     fill_solid( &(leds[0]), NUM_LEDS, CRGB( valueR, valueG, valueB) );
   }
   else {
-    if (millis() - lastMillis > blinkTime) {
+    if (millis() - lastBlinkMillis > blinkTime) {
       blinkLatch = 0;
       if (hc12rec[1] == hc12recPrev[1]) {
         byte fault[] = {0, 0, 200, 0, 0};
@@ -513,7 +453,7 @@ void confetti_2( uint8_t colorVariation, uint8_t fadeAmount)
 void sinelon_2( uint8_t bpmSpeed, uint8_t fadeAmount)
 {
   fadeToBlackBy( leds, NUM_LEDS, fadeAmount);
-  int pos = beatsin16(bpmSpeed, 0, NUM_LEDS);
+  int pos = beatsin16(bpmSpeed, 0, NUM_LEDS - 1);
   leds[pos] += CHSV( gHue, 255, 192);
 }
 // colored stripes pulsing at a defined Beats-Per-Minute (BPM)
@@ -531,7 +471,7 @@ void juggle_2( uint8_t numDots, uint8_t baseBpmSpeed) {
   fadeToBlackBy( leds, NUM_LEDS, 100);
   byte dothue = 0;
   for ( int i = 0; i < numDots; i++) {
-    leds[beatsin16(i + baseBpmSpeed, 0, NUM_LEDS)] |= CHSV(dothue, 255, 224);
+    leds[beatsin16(i + baseBpmSpeed, 0, NUM_LEDS - 1)] |= CHSV(dothue, 255, 224);
     dothue += (256 / numDots);
   }
 }
@@ -590,14 +530,11 @@ void recvBytesWithStartEndMarkers() {
   // Receives data into tempBuffer[]
   static boolean inProgress = false;
   static byte bytesRecvd = 0;
-  byte startMarker = 0x82;
-  byte endMarker = 0x83;
+  const byte startMarker = 0x82;
+  const byte endMarker = 0x83;
 
-  // if (HC12.available() > 0 && allReceived == false) {
   if (Serial.available() > 0 && allReceived == false) {
-
     byte x = Serial.read();
-    // byte x = HC12.read();
     if (x == startMarker) {           //detect start marker
       bytesRecvd = 0;
       inProgress = true;
@@ -605,18 +542,17 @@ void recvBytesWithStartEndMarkers() {
 
     if (inProgress) {                 //receive data
       tempBuffer[bytesRecvd] = x;
-      bytesRecvd ++;
-    }
+      bytesRecvd++;
 
-    if (bytesRecvd >= numBytes) {     //check we dont get too much
-      inProgress = false;
-    }
-
-    if (x == endMarker) {             //detect end marker
-      inProgress = false;
-      allReceived = true;
-
-      checkReceivedBytes();
+      if (x == endMarker) {           //detect end marker
+        inProgress = false;
+        if (bytesRecvd == numBytes) {
+          allReceived = true;
+          checkReceivedBytes();
+        }
+      } else if (bytesRecvd >= numBytes) { //check we dont get too much
+        inProgress = false;
+      }
     }
   }
 }
@@ -647,105 +583,117 @@ void checkReceivedBytes() {
 void menuDisplay()
 {
   fill_solid( &(leds[0]), NUM_LEDS, CRGB( 0, 0, 0) );
-  for (int x = 1; x <= storage.settings[Menu]; x++) {
+  for (uint8_t x = 1; x <= storage.settings[Menu]; x++) {
     leds[x * 2] = CHSV(Menu * (256 / sizeof(storage.settings)), 255, 255);
     FastLED.setBrightness( storage.settings[2] * 32 - 1 );
   }
-#if hwMod > 0
-  if ( Menu == 3)pwmRange();          //detect pwm changes if in menu 3
-#endif
-  if (millis() - lastMillis > 3000) { //return from menu after inactivity
-#if hwMod > 0
+  if ( Menu == 3) pwmRange();         //detect pwm changes if in menu 3
+  if (millis() - lastMenuMillis > 3000UL) { //return from menu after inactivity
     calLut();                         //calculate look up table for pwm divisions (storage.settings[3])
-    pwmRangeLatch = 0;
-    stickMove = 0;
-#endif
+    pwmRangeLatch = false;
+    stickMove = false;
     buttonLatch = 0;
     saveConfig();
   }
 }
 // detect short and long button presses
 // short button presses increment setting
-// long button presses inctrement menu
+// long button presses increment menu
 void handleEvent(AceButton* button, uint8_t eventType, uint8_t buttonState) {
   switch (eventType) {
     case AceButton::kEventReleased:
-      if (millis() - lastMillis < 1500) {
+      if (millis() - lastMenuMillis < 1500UL) {
         storage.settings[Menu]++;
-        if (storage.settings[Menu] > 8)storage.settings[Menu] = 1;
+        if (storage.settings[Menu] > 8) storage.settings[Menu] = 1;
       }
       buttonLatch = 1;
-      lastMillis = millis();
+      lastMenuMillis = millis();
       break;
     case AceButton::kEventLongPressed:
       buttonLatch = 1;
       Menu++;
-      if (Menu > sizeof(storage.settings) - 1)Menu = 0;
-      lastMillis = millis();
+      if (Menu > sizeof(storage.settings) - 1) Menu = 0;
+      lastMenuMillis = millis();
       break;
   }
 }
 
-#if hwMod > 0
-// interrup - detect rising edge
-void rising() {
-  attachInterrupt(0, falling, FALLING);
-  prev_time = micros();
+// interrupt - measure RC PWM pulse width on rising/falling edges
+void pwmIsr() {
+  static uint32_t prevTime = 0;
+  static bool gotRising = false;
+  uint32_t now = micros();
+  if (digitalRead(INPUT_PIN_0) == HIGH) {
+    prevTime = now;
+    gotRising = true;
+  } else if (gotRising) {
+    uint32_t pulse = now - prevTime;
+    if (pulse <= UINT16_MAX) {
+      pwm_value = (uint16_t)pulse;
+    }
+    gotRising = false;
+  }
 }
-// interrupt - detect falling edge
-void falling() {
-  attachInterrupt(0, rising, RISING);
-  pwm_value = micros() - prev_time;
-  //Serial.println(pwm_value);
+// atomically read latest PWM pulse width on AVR
+uint16_t readPwmValue() {
+  noInterrupts();
+  uint16_t val = pwm_value;
+  interrupts();
+  return val;
 }
 // determine selection based on pwm
-uint8_t pwmSelect (uint8_t pwmIn) {
+uint8_t pwmSelect(uint8_t pwmIn) {
   static uint8_t current = 0;
+  uint8_t steps = constrain(storage.settings[3], (uint8_t)1, (uint8_t)8);
+  if (current >= steps) {
+    current = 0;
+  }
   if (pwmIn < storage.pwmLut[current][1] || pwmIn > storage.pwmLut[current][2]) {
     uint8_t i = 0;
-    for (i = 0; i < storage.settings[3]; i++) {
-      if ( pwmIn >= storage.pwmLut [i] [0] && pwmIn <= storage.pwmLut [i + 1][0])break;
-
+    for (i = 0; i < steps; i++) {
+      if (pwmIn >= storage.pwmLut[i][0] && pwmIn <= storage.pwmLut[i + 1][0]) {
+        break;
+      }
     }
-    current = i;
+    current = (i < steps) ? i : (steps - 1);
   }
   return current;
 }
 // detect if PWM input changes, if so store min max range.
 void pwmRange() {
-  static int pwmStart = 0;
+  static uint16_t pwmStart = 0;
+  uint16_t pwmNow = readPwmValue();
   if (!pwmRangeLatch) {
-    pwmStart = pwm_value;
-    pwmRangeLatch = 1;
+    pwmStart = pwmNow;
+    pwmRangeLatch = true;
   }
-  if (stickMove == 0 && (pwm_value - pwmStart > 100 || pwmStart - pwm_value > 100)) {
-    stickMove = 1;
+  if (!stickMove && ((pwmNow > pwmStart && pwmNow - pwmStart > 100) ||
+                     (pwmStart > pwmNow && pwmStart - pwmNow > 100))) {
+    stickMove = true;
     storage.pwmHighVal = 1500;
     storage.pwmLowVal = 1500;
   }
   if (stickMove) {
-    if (pwm_value < storage.pwmLowVal) storage.pwmLowVal = pwm_value;
-    if (pwm_value > storage.pwmHighVal) storage.pwmHighVal = pwm_value;
+    if (pwmNow < storage.pwmLowVal) storage.pwmLowVal = pwmNow;
+    if (pwmNow > storage.pwmHighVal) storage.pwmHighVal = pwmNow;
   }
 }
-// calculate look up table for pwm division selection with hysterisis (12.5%)
+// calculate look up table for pwm division selection with hysteresis (12.5%)
 void calLut() {
-  uint8_t y = 0;
-  uint8_t margin = 255 / storage.settings[3] / 8; // 12.5%
+  uint8_t steps = constrain(storage.settings[3], (uint8_t)1, (uint8_t)8);
+  uint8_t margin = (255 / steps) / 8; // 12.5%
   // divisions
-  for (y = 0; y <= storage.settings[3]; y++) {
-    storage.pwmLut[y][0] = 255 * y / storage.settings[3];
+  for (uint8_t y = 0; y <= steps; y++) {
+    storage.pwmLut[y][0] = (uint8_t)((uint16_t)255 * y / steps);
   }
   // lower bounds
   storage.pwmLut[0][1] = 0;
-  for (y = 1; y <= storage.settings[3]; y++) {
+  for (uint8_t y = 1; y < steps; y++) {
     storage.pwmLut[y][1] = storage.pwmLut[y][0] - margin;
   }
   // upper bounds
-  for (y = 0; y < storage.settings[3]; y++) {
-    storage.pwmLut[y][2] = storage.pwmLut[y][0] + margin;
+  for (uint8_t y = 0; y < steps - 1; y++) {
+    storage.pwmLut[y][2] = storage.pwmLut[y + 1][0] + margin;
   }
-  y++;
-  storage.pwmLut[y][2] = 255;
+  storage.pwmLut[steps - 1][2] = 255;
 }
-#endif
