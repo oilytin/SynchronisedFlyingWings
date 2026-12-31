@@ -1,18 +1,16 @@
 #include <Arduino.h>
 #include <FastLED.h>
-#include <AceButton.h>
 
 #include "board_config.h"
+#include <Button.h>
 #include <ColorStepper.h>
 #include <Hc12Link.h>
 #include <Hc12Protocol.h>
 
-using namespace ace_button;
-
 namespace {
 
-constexpr unsigned long kButtonTimeoutMs = 3000UL;
-constexpr unsigned long kButtonIncrementWindowMs = 1500UL;
+constexpr uint32_t kButtonTimeoutMs = 3000UL;
+constexpr uint16_t kButtonDebounceMs = 50;
 
 /* Seven segment bitmask (gfedcba):
           a a a
@@ -38,8 +36,8 @@ constexpr uint8_t kOddEvenTargets[2] = { hc12::kAddrEven, hc12::kAddrOdd };
 
 // Hardware & shared modules
 wing_hal::Hc12Link hc12Link(BOARD_HC12_SERIAL, board::kHc12SetPin);
+wing_hal::Button button(kButtonDebounceMs, 0);  // Short-press only
 color_utils::ColorStepper colorStepper;
-AceButton button(board::kButtonPin);
 
 // Runtime state
 uint8_t receivedData[board::kHostChannelsIn] = {};
@@ -132,22 +130,23 @@ void sendHc12Frame() {
   hc12Link.write(frame, len);
 }
 
-void handleEvent(AceButton* /*button*/, uint8_t eventType, uint8_t /*buttonState*/) {
-  switch (eventType) {
-    case AceButton::kEventPressed:
-      digitalWrite(LED_BUILTIN, HIGH);
-      if (millis() - lastButtonMs < kButtonIncrementWindowMs) {
-        totalArrows++;
-        if (totalArrows > 8) {
-          totalArrows = 1;
-        }
+void handleButton(uint32_t nowMs) {
+  wing_hal::ButtonEvent ev = button.poll(nowMs);
+  digitalWrite(LED_BUILTIN, button.isPressed() ? HIGH : LOW);
+
+  if (ev == wing_hal::ButtonEvent::ShortPress) {
+    if (buttonLatch) {
+      totalArrows++;
+      if (totalArrows > 8) {
+        totalArrows = 1;
       }
-      buttonLatch = true;
-      lastButtonMs = millis();
-      break;
-    case AceButton::kEventReleased:
-      digitalWrite(LED_BUILTIN, LOW);
-      break;
+    }
+    buttonLatch = true;
+    lastButtonMs = nowMs;
+  }
+
+  if (buttonLatch && (nowMs - lastButtonMs > kButtonTimeoutMs)) {
+    buttonLatch = false;
   }
 }
 
@@ -159,8 +158,7 @@ void setup() {
   BOARD_HOST_SERIAL.begin(board::kHostBaud);
 
   pinMode(LED_BUILTIN, OUTPUT);
-  pinMode(board::kButtonPin, INPUT_PULLUP);
-  button.setEventHandler(handleEvent);
+  button.begin(board::kButtonPin);
 
   for (size_t j = 0; j < sizeof(board::kSevenSegPins); ++j) {
     pinMode(board::kSevenSegPins[j], OUTPUT);
@@ -168,10 +166,7 @@ void setup() {
 }
 
 void loop() {
-  button.check();
-  if (millis() - lastButtonMs > kButtonTimeoutMs) {
-    buttonLatch = false;
-  }
+  handleButton(millis());
 
   receiveHostFrame();
   if (dataReceived) {

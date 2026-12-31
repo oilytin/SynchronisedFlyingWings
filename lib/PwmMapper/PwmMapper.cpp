@@ -72,7 +72,8 @@ uint8_t PwmMapper::update(uint16_t pulseUs) {
   return select(mapToByte(pulseUs));
 }
 
-void PwmMapper::updateCalibration(uint16_t pulseUs) {
+bool PwmMapper::updateCalibration(uint16_t pulseUs) {
+  bool changed = false;
   if (!calLatch_) {
     calStartUs_ = pulseUs;
     calLatch_ = true;
@@ -83,16 +84,20 @@ void PwmMapper::updateCalibration(uint16_t pulseUs) {
       stickMoved_ = true;
       lowUs_ = kDefaultCenterUs;
       highUs_ = kDefaultCenterUs;
+      changed = true;
     }
   }
   if (stickMoved_) {
     if (pulseUs < lowUs_) {
       lowUs_ = pulseUs;
+      changed = true;
     }
     if (pulseUs > highUs_) {
       highUs_ = pulseUs;
+      changed = true;
     }
   }
+  return changed;
 }
 
 void PwmMapper::resetCalibration() {

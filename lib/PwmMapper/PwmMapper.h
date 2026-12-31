@@ -33,7 +33,8 @@ class PwmMapper {
   uint8_t update(uint16_t pulseUs);
 
   // Tracks min/max stick travel once the input moves >100 us from its initial reading.
-  void updateCalibration(uint16_t pulseUs);
+  // Returns true when calibration engages or when lowUs/highUs expands.
+  bool updateCalibration(uint16_t pulseUs);
 
   // Resets calibration session latches (does not erase captured low/high endpoints).
   void resetCalibration();

@@ -18,6 +18,12 @@
 #define BOARD_LED_CHIPSET     SK9822
 #define BOARD_LED_COLOR_ORDER BGR
 
+// Default model layout preset (override via -DMODEL_PRESET_... in platformio.ini if desired)
+#if !defined(MODEL_PRESET_DEPRON_WING) && !defined(MODEL_PRESET_WING_TIPS) && \
+    !defined(MODEL_PRESET_WING_TIPS_TAIL) && !defined(MODEL_PRESET_GENERIC_STRIP)
+  #define MODEL_PRESET_DEPRON_WING
+#endif
+
 namespace board {
 
 constexpr uint8_t kPwmInputPin = 2;
@@ -28,10 +34,6 @@ constexpr uint8_t kRightLedClockPin = 6;
 constexpr uint8_t kButtonPin = 9;
 constexpr uint8_t kHc12SetPin = 12;
 constexpr uint8_t kPowerIndicatorLedPin = 13;
-
-constexpr uint16_t kNumLeds = 84;        // Total LEDs across all strips
-constexpr uint16_t kZoneLeds = 21;       // LEDs per strip (2 wings, 2 strips per wing)
-constexpr uint8_t kNavLightWidth = 6;    // Wingtip nav beacon half-width (panic mode)
 
 constexpr uint8_t kMaxPowerVolts = 5;
 constexpr uint32_t kMaxPowerMilliamps = 2000;
