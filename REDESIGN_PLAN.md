@@ -67,7 +67,7 @@ Trim visually muddy effects (e.g. fast glitter/juggle speckles that blur at 100 
 |---:|---|---|
 | `0` | **Solid** | High-saturation solid fill (`r, g, b`). |
 | `1` | **Pulse / Breathe** | Smooth sine breath between 40% and 100% brightness in (`r, g, b`) — never goes fully dark. |
-| `2` | **Confetti** | Colourful pops over a dim tinted base wash (instead of fading to pure black). |
+| `2` | **Confetti** | Colourful pops fading cleanly to pure black by default (`minFloor = 0`); pilots wanting a dim night silhouette enable local `minFloor`. |
 | `3` | **Twinkle / Shimmer** | Dual-tone smooth fade-up/fade-down shimmer across zones. |
 | `4` | **Two-Tone Split** | Crisp Left/Right (Port vs. Starboard) or Root/Tip two-colour split using `ModelLayout` roles. |
 | `5` | **Wide Sweep / Comet** | High-visibility 6–8 LED glowing bar sweeping across the wing (scales down cleanly on small strips). |
@@ -159,11 +159,11 @@ A single compact payload works identically over both **HC-12** and **CC1101**:
 - [x] Add optional boot-time HC-12 AT-mode config helper (`AT+P5` / `AT+B2400`) to `WingHal/Hc12Link.h` and verify reliable transparent-mode recovery.
 
 ### Phase 2 — Two-Layer Renderer, Air-Proven Patterns & Local Accessibility
-- [ ] Refactor `lib/LedPatterns/PatternEngine` into persistent **Base Layer** (`0..8`) + timed **Overlay Layer** (`0..3`), removing `prevPacket_` / fault-red fallback.
-- [ ] Implement the 9 air-proven Base effects (including dim-wash Confetti, Twinkle, Two-Tone Split, Wide Sweep, multi-palette Fire) and 3 timed Overlays (Hard Flash, Snap-Fade Flash, Burst Strobe).
-- [ ] Implement post-render **`minFloor`** (`0–35%`) and role-aware **`tipAnchor`** (`Off` / `Nav` / `White`) right before `FastLED.show()`.
-- [ ] Upgrade receiver config struct to `"ls5"` (drop persisted `pwmLut`, add `tipAnchor` & `minFloor`) and expose local adjustment on the Nano menu.
-- [ ] Verify ATmega328P / LGT8F328P RAM stays comfortably under 60% and zero compiler warnings.
+- [x] Refactor `lib/LedPatterns/PatternEngine` into persistent **Base Layer** (`0..8`) + timed **Overlay Layer** (`0..3`), removing `prevPacket_` / fault-red fallback.
+- [x] Implement the 9 air-proven Base effects (Solid, Pulse, Confetti fading cleanly to black, Twinkle, Two-Tone Split, Wide Sweep, multi-palette Fire, BPM Waves, Nav) and 3 timed Overlays (Hard Flash, Snap-Fade Flash, Burst Strobe).
+- [x] Implement post-render **`minFloor`** (`0–35%`, default `0%`) and role-aware **`tipAnchor`** (`Off` / `Nav` / `White`) right before `FastLED.show()`.
+- [x] Upgrade receiver config struct to `"ls5"` (drop persisted `pwmLut`, add `tipAnchor` & `minFloor`) and expose local adjustment on the Nano menu.
+- [x] Verify ATmega328P / LGT8F328P RAM stays comfortably under 60% and zero compiler warnings.
 
 ### Phase 3 — Unified v2 Protocol, `leadMs` Cue Buffer & Option B Leader Mode
 - [ ] Extract transport-agnostic `lib/WingProtocol/` (`Command` struct with locked `10 = Even, 11 = Odd`, HC-12 framing codec, 2-slot `CueScheduler`).
