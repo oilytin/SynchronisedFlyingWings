@@ -6,6 +6,8 @@ PatternEngine::PatternEngine(CRGB* leds, const ModelLayout& layout)
     : leds_(leds), layout_(layout) {}
 
 void PatternEngine::setHc12Packet(const hc12::Packet& packet) {
+  // Remember what was playing before so momentary effects (blink / strobe)
+  // can jump back to it automatically once their duration expires.
   prevPacket_ = activePacket_;
   activePacket_ = packet;
   blinkActive_ = false;
@@ -13,6 +15,8 @@ void PatternEngine::setHc12Packet(const hc12::Packet& packet) {
 }
 
 void PatternEngine::restorePreviousPacket() {
+  // If two blink or strobe packets arrived back-to-back, prevPacket_ would have
+  // the same momentary pattern ID and loop forever—fall back to solid red instead.
   if (activePacket_.pattern == prevPacket_.pattern) {
     activePacket_ = {0, hc12::kPatternSolid, 200, 0, 0};
   } else {
@@ -21,6 +25,8 @@ void PatternEngine::restorePreviousPacket() {
 }
 
 void PatternEngine::renderHc12(uint32_t nowMs) {
+  // Dense switch over contiguous PatternId enum (0..9): avr-gcc compiles this
+  // into a compact Flash jump table with zero SRAM overhead.
   switch (activePacket_.pattern) {
     case hc12::kPatternSolid:
       renderSolid(activePacket_.param0, activePacket_.param1, activePacket_.param2);
@@ -72,6 +78,11 @@ void PatternEngine::renderSolid(const CRGB& color) {
   fill_solid(leds_, layout_.totalLeds, color);
 }
 
+// Role-aware aviation navigation / panic-mode lights:
+//   - Starts with everything White (wing body / fuselage / tail)
+//   - Paints PortTip Red and StarboardTip Green
+//   - Paints the outer `navTipWidth` pixels of PortWing Red and StarboardWing Green
+//   - Falls back gracefully if a model only has Generic strip(s)
 void PatternEngine::renderNavLight() {
   if (layout_.totalLeds == 0) {
     return;
@@ -109,6 +120,7 @@ void PatternEngine::renderNavLight() {
           tipCount = count;
         }
         // Outer wingtip occupies the highest logical indices [count - tipCount .. count - 1].
+        // When `zone.reversed` is true, those indices map to the low end of the physical strip.
         for (uint16_t i = static_cast<uint16_t>(count - tipCount); i < count; ++i) {
           uint16_t idx = zone.reversed
                              ? static_cast<uint16_t>(zone.offset + (count - 1) - i)
@@ -127,7 +139,8 @@ void PatternEngine::renderNavLight() {
   }
 
   if (!hasExplicitNavRoles) {
-    // Graceful fallback when a model only defines Generic strip(s).
+    // Graceful fallback when a model only defines Generic strip(s):
+    // Red on one end, Green on the other, White in the middle.
     if (layout_.totalLeds >= 3) {
       uint16_t tipCount = layout_.navTipWidth;
       if (tipCount == 0 || tipCount * 2 >= layout_.totalLeds) {
@@ -145,6 +158,9 @@ void PatternEngine::renderNavLight() {
   }
 }
 
+// Advances one Fire2012 heat buffer by one frame.
+// Replaces the old duplicated Fire2012L()/Fire2012R() functions while keeping
+// left and right wings on independent channels so they flicker organically.
 void PatternEngine::updateFireChannel(uint8_t channel, uint16_t cellCount) {
   if (channel >= kMaxHeatChannels || cellCount == 0) {
     return;
@@ -171,7 +187,8 @@ void PatternEngine::updateFireChannel(uint8_t channel, uint16_t cellCount) {
     heat[idx] = static_cast<uint8_t>((heat[idx - 1] + heat[idx - 2] + heat[idx - 2]) / 3);
   }
 
-  // Step 3: Randomly ignite new sparks near the bottom (clamped to cellCount).
+  // Step 3: Randomly ignite new sparks near the bottom (clamped to cellCount so
+  // small zones like 1-pixel wingtips never write past the end of their buffer).
   if (random8() < kDefaultFireSparking) {
     uint8_t sparkRange = (cellCount < 7) ? static_cast<uint8_t>(cellCount) : 7;
     uint8_t y = (sparkRange > 1) ? random8(sparkRange) : 0;
@@ -179,6 +196,7 @@ void PatternEngine::updateFireChannel(uint8_t channel, uint16_t cellCount) {
   }
 }
 
+// Maps one heat channel's temperatures onto the physical pixels of a single zone.
 void PatternEngine::renderFireZone(const ZoneDef& zone, uint16_t channelCellCount) {
   if (zone.count == 0 || zone.offset >= layout_.totalLeds || channelCellCount == 0) {
     return;
@@ -193,6 +211,8 @@ void PatternEngine::renderFireZone(const ZoneDef& zone, uint16_t channelCellCoun
   }
 
   for (uint16_t j = 0; j < count; ++j) {
+    // If a strip is longer than kMaxHeatCells (e.g. a 60-LED single strip on Nano),
+    // stretch the simulation smoothly across the strip instead of overflowing heat_[].
     uint16_t heatIdx =
         (count <= channelCellCount)
             ? j
@@ -211,7 +231,7 @@ void PatternEngine::renderFire() {
     return;
   }
 
-  // Determine active cell count for each heat channel across configured zones.
+  // Determine how many simulation cells each active heat channel needs.
   uint16_t channelCells[kMaxHeatChannels] = {};
   for (uint8_t z = 0; z < layout_.zoneCount; ++z) {
     const ZoneDef& zone = layout_.zones[z];
@@ -235,7 +255,7 @@ void PatternEngine::renderFire() {
     }
   }
 
-  // Render every zone from its assigned heat channel.
+  // Paint every zone from its assigned heat channel.
   for (uint8_t z = 0; z < layout_.zoneCount; ++z) {
     const ZoneDef& zone = layout_.zones[z];
     uint8_t ch = zone.heatChannel;
@@ -277,6 +297,7 @@ void PatternEngine::renderSinelon(uint8_t bpmSpeed, uint8_t fadeAmount) {
     return;
   }
   fadeToBlackBy(leds_, layout_.totalLeds, fadeAmount);
+  // beatsin16's upper bound is inclusive, so use totalLeds - 1 to stay in bounds.
   uint16_t pos = (layout_.totalLeds > 1) ? beatsin16(bpmSpeed, 0, layout_.totalLeds - 1) : 0;
   leds_[pos] += CHSV(gHue_, 255, 192);
 }
@@ -299,6 +320,7 @@ void PatternEngine::renderJuggle(uint8_t numDots, uint8_t baseBpmSpeed) {
   fadeToBlackBy(leds_, layout_.totalLeds, 100);
   uint8_t dothue = 0;
   for (uint8_t i = 0; i < numDots; ++i) {
+    // Upper bound is inclusive (totalLeds - 1) so beatsin16 never writes past leds_[].
     uint16_t pos =
         (layout_.totalLeds > 1) ? beatsin16(i + baseBpmSpeed, 0, layout_.totalLeds - 1) : 0;
     leds_[pos] |= CHSV(dothue, 255, 224);
@@ -306,6 +328,8 @@ void PatternEngine::renderJuggle(uint8_t numDots, uint8_t baseBpmSpeed) {
   }
 }
 
+// FastLED's classic Pride2015 rainbow wave, adapted to use PatternEngine's
+// member variables and `nowMs` instead of global statics / millis().
 void PatternEngine::renderPride(uint32_t nowMs) {
   if (layout_.totalLeds == 0) {
     return;
@@ -339,6 +363,8 @@ void PatternEngine::renderPride(uint32_t nowMs) {
   }
 }
 
+// Momentary strobe: toggles on/off every `strobePeriodMs` for kDefaultStrobeDurationMs
+// (1500 ms), then automatically restores the previous wireless pattern.
 void PatternEngine::renderStrobe(uint8_t strobePeriodMs, uint8_t hue, uint8_t sat, uint32_t nowMs) {
   if (!strobeActive_) {
     strobeStartMs_ = nowMs;
@@ -357,6 +383,8 @@ void PatternEngine::renderStrobe(uint8_t strobePeriodMs, uint8_t hue, uint8_t sa
   }
 }
 
+// Momentary solid flash: holds RGB color for kDefaultBlinkDurationMs (500 ms),
+// then automatically restores the previous wireless pattern.
 void PatternEngine::renderBlink(uint8_t r, uint8_t g, uint8_t b, uint32_t nowMs) {
   if (!blinkActive_) {
     blinkActive_ = true;
